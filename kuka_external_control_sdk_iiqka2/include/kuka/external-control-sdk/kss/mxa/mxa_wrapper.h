@@ -283,6 +283,16 @@ public:
 
   bool robotStopped() const { return mxa_aut_ext_.ROB_STOPPED; }
 
+  bool brakeTestRequested() const
+  {
+    return KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTSTATE.BRAKETEST_REQ_INT;
+  }
+
+  bool brakeTestWarning() const
+  {
+    return KRC_AXISGROUPREFARR[DEFAULT_AXISGROUP_ID].AUTEXTSTATE.BRAKETEST_WARN;
+  }
+
   int getOpMode() const
   {
     if (mxa_aut_ext_.T1)
