@@ -16,6 +16,7 @@
 #define KUKA__EXTERNAL_CONTROL_SDK__KSS__MXA__MXA_WRAPPER_H_
 
 #include <array>
+#include "kuka/external-control-sdk/kss/brake_test.h"
 #include "mxAutomation.h"
 
 namespace kuka::external::control::kss::mxa
@@ -58,9 +59,12 @@ public:
     mxa_aut_ext_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_auto_start_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_set_override_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
+    mxa_brake_test_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
+    mxa_brake_test_.BUFFERMODE = 1;
     mxa_tech_function_m_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_tech_function_s_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_read_sys_var_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
+    mxa_write_sys_var_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     krc_error_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     read_mxa_error_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
 
@@ -269,6 +273,71 @@ public:
     return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
   }
 
+  BLOCKRESULT prepareBrakeTest()
+  {
+    mxa_write_sys_var_.INDEX = 4;
+    mxa_write_sys_var_.VALUE1 = 1.0;
+    mxa_write_sys_var_.VALUE2 = -1.0;
+    mxa_write_sys_var_.BCONTINUE = false;
+    mxa_write_sys_var_.BUFFERMODE = 0;
+    mxa_write_sys_var_.EXECUTECMD = true;
+    mxa_write_sys_var_.OnCycle();
+
+    if (mxa_write_sys_var_.ERROR)
+    {
+      mxa_write_sys_var_.EXECUTECMD = false;
+      mxa_write_sys_var_.OnCycle();
+      return BLOCKRESULT(BLOCKSTATE(mxa_write_sys_var_.ERRORID));
+    }
+    else if (mxa_write_sys_var_.DONE)
+    {
+      mxa_write_sys_var_.EXECUTECMD = false;
+      mxa_write_sys_var_.OnCycle();
+      return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::DONE));
+    }
+    return BLOCKRESULT(BLOCKSTATE(BLOCKSTATE::ACTIVE));
+  }
+
+  BrakeTestStatus processBrakeTest()
+  {
+    mxa_brake_test_.EXECUTECMD = true;
+    mxa_brake_test_.OnCycle();
+
+    BrakeTestStatus status;
+    status.error_code = mxa_brake_test_.ERRORID;
+
+    if (mxa_brake_test_.ERROR)
+    {
+      status.state = BrakeTestState::ERROR;
+    }
+    else if (mxa_brake_test_.ABORTED)
+    {
+      status.state = BrakeTestState::ABORTED;
+    }
+    else if (mxa_brake_test_.DONE)
+    {
+      status.state =
+        mxa_brake_test_.RESULT == 2
+          ? BrakeTestState::SUCCEEDED
+          : mxa_brake_test_.RESULT == 1 ? BrakeTestState::WARNING : BrakeTestState::FAILED;
+    }
+    else if (mxa_brake_test_.ACTIVE || mxa_brake_test_.BUSY)
+    {
+      status.state = BrakeTestState::RUNNING;
+    }
+    else
+    {
+      status.state = BrakeTestState::RUNNING;
+    }
+
+    if (status.state != BrakeTestState::RUNNING)
+    {
+      mxa_brake_test_.EXECUTECMD = false;
+      mxa_brake_test_.OnCycle();
+    }
+    return status;
+  }
+
   bool isServerActive() const { return mxa_aut_ext_.PRO_ACT; }
 
   bool drivesPowered() const { return mxa_aut_ext_.PERI_RDY; }
@@ -348,9 +417,11 @@ private:
   KRC_ERROR krc_error_;
   KRC_READMXAERROR read_mxa_error_;
   KRC_SETOVERRIDE mxa_set_override_;
+  KRC_BRAKETEST mxa_brake_test_;
   KRC_TECHFUNCTION mxa_tech_function_m_;
   KRC_TECHFUNCTION mxa_tech_function_s_;
   KRC_READSYSVAR mxa_read_sys_var_;
+  KRC_WRITESYSVAR mxa_write_sys_var_;
 
   static constexpr int TECH_FUNC_PARAM_COUNT = 40;
   std::array<int, TECH_FUNC_PARAM_COUNT + 1> int_array_;

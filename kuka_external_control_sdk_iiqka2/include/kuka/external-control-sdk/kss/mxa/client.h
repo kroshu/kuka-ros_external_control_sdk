@@ -69,6 +69,12 @@ public:
 
   Status RegisterStatusUpdateHandler(std::unique_ptr<IStatusUpdateHandler> && handler);
 
+  Status RequestBrakeTest();
+
+  void ResetBrakeTestStatus();
+
+  BrakeTestStatus GetBrakeTestStatus() const;
+
 private:
   // Start keep-alive thread
   void StartKeepAliveThread();
@@ -125,6 +131,8 @@ private:
   std::unique_ptr<IEventHandlerExtension> event_handler_extension_;
 
   std::unique_ptr<IStatusUpdateHandler> status_update_handler_;
+
+  std::atomic<BrakeTestStatus> brake_test_status_{};
 
   CycleTime cycle_time_ = CycleTime::UNSPECIFIED;
   ControlMode control_mode_ = ControlMode::UNSPECIFIED;
