@@ -60,7 +60,7 @@ public:
     mxa_auto_start_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_set_override_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_brake_test_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
-    mxa_brake_test_.BUFFERMODE = 1;
+    mxa_brake_test_.BUFFERMODE = 2;
     mxa_tech_function_m_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_tech_function_s_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
     mxa_read_sys_var_.AXISGROUPIDX = DEFAULT_AXISGROUP_ID;
