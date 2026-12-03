@@ -321,10 +321,6 @@ public:
           ? BrakeTestState::SUCCEEDED
           : mxa_brake_test_.RESULT == 1 ? BrakeTestState::WARNING : BrakeTestState::FAILED;
     }
-    else if (mxa_brake_test_.ACTIVE || mxa_brake_test_.BUSY)
-    {
-      status.state = BrakeTestState::RUNNING;
-    }
     else
     {
       status.state = BrakeTestState::RUNNING;
