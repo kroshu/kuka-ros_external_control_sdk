@@ -125,6 +125,8 @@ Status Client::CancelRSI()
 
 void Client::SetToCancelled()
 {
+  cancel_requested_ = false;
+
   {
     std::lock_guard<std::mutex> cancel_lock(cancel_finished_mutex_);
     cancelled_ = true;
@@ -134,7 +136,6 @@ void Client::SetToCancelled()
 
 void Client::ResetRSI()
 {
-  cancel_requested_ = false;
   rsi_started_ = false;
   start_cmd_dispatcher_ = false;
   start_rsi_ = false;
