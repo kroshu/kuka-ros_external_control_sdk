@@ -148,9 +148,10 @@ public:
 
     if (mxa_auto_start_.ERROR)
     {
+      const auto error_id = mxa_auto_start_.ERRORID;
       mxa_auto_start_.EXECUTERESET = false;
       mxa_auto_start_.OnCycle();
-      return BLOCKRESULT(BLOCKSTATE(mxa_auto_start_.ERRORID));
+      return BLOCKRESULT(error_id);
     }
     else if (mxa_auto_start_.DONE)
     {
@@ -178,9 +179,10 @@ public:
 
     if (mxa_tech_function_s_.ERROR)
     {
+      const auto error_id = mxa_tech_function_s_.ERRORID;
       mxa_tech_function_s_.EXECUTECMD = false;
       mxa_tech_function_s_.OnCycle();
-      return BLOCKRESULT(BLOCKSTATE(mxa_tech_function_s_.ERRORID));
+      return BLOCKRESULT(error_id);
     }
     else if (mxa_tech_function_s_.DONE)
     {
@@ -224,9 +226,10 @@ public:
 
     if (mxa_read_sys_var_.ERROR)
     {
+      const auto error_id = mxa_read_sys_var_.ERRORID;
       mxa_read_sys_var_.EXECUTECMD = false;
       mxa_read_sys_var_.OnCycle();
-      result.status = BLOCKRESULT(mxa_read_sys_var_.ERRORID);
+      result.status = BLOCKRESULT(error_id);
     }
     else if (mxa_read_sys_var_.DONE)
     {
@@ -260,9 +263,10 @@ public:
 
     if (mxa_tech_function_m_.ERROR)
     {
+      const auto error_id = mxa_tech_function_m_.ERRORID;
       mxa_tech_function_m_.EXECUTECMD = false;
       mxa_tech_function_m_.OnCycle();
-      return BLOCKRESULT(BLOCKSTATE(mxa_tech_function_m_.ERRORID));
+      return BLOCKRESULT(error_id);
     }
     else if (mxa_tech_function_m_.DONE)
     {
@@ -285,9 +289,10 @@ public:
 
     if (mxa_write_sys_var_.ERROR)
     {
+      const auto error_id = mxa_write_sys_var_.ERRORID;
       mxa_write_sys_var_.EXECUTECMD = false;
       mxa_write_sys_var_.OnCycle();
-      return BLOCKRESULT(BLOCKSTATE(mxa_write_sys_var_.ERRORID));
+      return BLOCKRESULT(error_id);
     }
     else if (mxa_write_sys_var_.DONE)
     {
