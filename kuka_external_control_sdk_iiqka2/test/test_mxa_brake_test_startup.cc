@@ -26,6 +26,47 @@ using kuka::external::control::kss::mxa::BLOCKRESULT;
 using kuka::external::control::kss::mxa::BLOCKSTATE;
 using kuka::external::control::kss::mxa::Client;
 
+class MxaClientSetup : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    ASSERT_GE(occupied_socket_.Map(), 0);
+    ASSERT_EQ(occupied_socket_.Bind(os::core::udp::communication::SocketAddress(0)), 0);
+    sockaddr_in address{};
+    socklen_t size = sizeof(address);
+    ASSERT_EQ(
+      getsockname(occupied_socket_.GetSocketFd(), reinterpret_cast<sockaddr *>(&address), &size),
+      0);
+    occupied_port_ = ntohs(address.sin_port);
+  }
+
+  os::core::udp::communication::Socket occupied_socket_;
+  int occupied_port_ = 0;
+};
+
+TEST_F(MxaClientSetup, ReportsPublisherSocketFailure)
+{
+  using namespace os::core::udp::communication;
+  Client client("127.0.0.1", 1);
+  client.udp_publisher_ = std::make_unique<Publisher>(
+    SocketAddress("127.0.0.1", 1336), SocketAddress(occupied_port_), false);
+  const auto status = client.Setup();
+  EXPECT_EQ(status.return_code, ReturnCode::ERROR);
+  EXPECT_STREQ(status.message, "UDP publisher setup failed with code -1");
+}
+
+TEST_F(MxaClientSetup, ReportsSubscriberSocketFailure)
+{
+  using namespace os::core::udp::communication;
+  Client client("127.0.0.1", occupied_port_);
+  client.udp_publisher_ = std::make_unique<Publisher>(
+    SocketAddress("127.0.0.1", 1336), SocketAddress(0), false);
+  const auto status = client.Setup();
+  EXPECT_EQ(status.return_code, ReturnCode::ERROR);
+  EXPECT_STREQ(status.message, "UDP subscriber setup failed with code -1");
+}
+
 TEST(MxaBrakeTestStartup, FailureIsLatchedAndCanBeResetAndRetried)
 {
   Client client("127.0.0.1", 1);
