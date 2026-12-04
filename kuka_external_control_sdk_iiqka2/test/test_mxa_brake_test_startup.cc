@@ -60,8 +60,8 @@ TEST_F(MxaClientSetup, ReportsSubscriberSocketFailure)
 {
   using namespace os::core::udp::communication;
   Client client("127.0.0.1", occupied_port_);
-  client.udp_publisher_ = std::make_unique<Publisher>(
-    SocketAddress("127.0.0.1", 1336), SocketAddress(0), false);
+  client.udp_publisher_ =
+    std::make_unique<Publisher>(SocketAddress("127.0.0.1", 1336), SocketAddress(0), false);
   const auto status = client.Setup();
   EXPECT_EQ(status.return_code, ReturnCode::ERROR);
   EXPECT_STREQ(status.message, "UDP subscriber setup failed with code -1");
