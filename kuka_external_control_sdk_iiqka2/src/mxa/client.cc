@@ -14,6 +14,7 @@
 
 #include "kuka/external-control-sdk/kss/mxa/client.h"
 
+#include <algorithm>
 #include <cstring>
 
 AXIS_GROUP_REF KRC_AXISGROUPREFARR[6];
@@ -53,6 +54,8 @@ Client::~Client()
 
 Status Client::Setup()
 {
+  brake_test_status_.store({});
+
   auto pub_setup_ret = udp_publisher_->Setup();
   if (pub_setup_ret != os::core::udp::communication::Publisher::ErrorCode::kSuccess)
   {
@@ -122,6 +125,8 @@ Status Client::CancelRSI()
 
 void Client::SetToCancelled()
 {
+  cancel_requested_ = false;
+
   {
     std::lock_guard<std::mutex> cancel_lock(cancel_finished_mutex_);
     cancelled_ = true;
@@ -131,7 +136,6 @@ void Client::SetToCancelled()
 
 void Client::ResetRSI()
 {
-  cancel_requested_ = false;
   rsi_started_ = false;
   start_cmd_dispatcher_ = false;
   start_rsi_ = false;
@@ -140,6 +144,41 @@ void Client::ResetRSI()
 void Client::TurnOnDrives() { mxa_wrapper_.drivesOn(); }
 
 void Client::TurnOffDrives() { mxa_wrapper_.drivesOff(); }
+
+Status Client::RequestBrakeTest()
+{
+  if (rsi_started_ || start_rsi_)
+  {
+    return {ReturnCode::ERROR, "Cannot request a brake test while RSI is running"};
+  }
+
+  auto current_status = brake_test_status_.load();
+  if (
+    current_status.state == BrakeTestState::REQUESTED ||
+    current_status.state == BrakeTestState::PREPARING ||
+    current_status.state == BrakeTestState::RUNNING)
+  {
+    return {ReturnCode::WARN, "Brake test already pending or running"};
+  }
+
+  brake_test_status_.store({BrakeTestState::REQUESTED, 0});
+  start_cmd_dispatcher_ = true;
+  return {ReturnCode::OK, "Brake test requested"};
+}
+
+BrakeTestStatus Client::GetBrakeTestStatus() const
+{
+  return brake_test_status_.load();
+}
+
+void Client::ResetBrakeTestStatus()
+{
+  auto status = brake_test_status_.load();
+  if (IsFinished(status.state))
+  {
+    brake_test_status_.compare_exchange_strong(status, BrakeTestStatus{});
+  }
+}
 
 Status Client::RegisterEventHandlerExtension(std::unique_ptr<IEventHandlerExtension> && extension)
 {
@@ -336,6 +375,56 @@ void Client::StartKeepAliveThread()
             }
           }
 
+          const auto previous_brake_test_status = brake_test_status_.load();
+          auto brake_test_status = previous_brake_test_status;
+
+          switch (brake_test_status.state)
+          {
+            case BrakeTestState::REQUESTED:
+              brake_test_status.state = BrakeTestState::PREPARING;
+              break;
+
+            case BrakeTestState::PREPARING:
+              if (!mxa_wrapper_.isServerActive())
+              {
+                break;
+              }
+
+              {
+                const auto prepare_result = mxa_wrapper_.prepareBrakeTest();
+                if (prepare_result.block_state == BLOCKSTATE::ERROR)
+                {
+                  brake_test_status.state = BrakeTestState::ERROR;
+                  brake_test_status.error_code = prepare_result.error_code;
+                }
+                else if (prepare_result.block_state == BLOCKSTATE::DONE)
+                {
+                  brake_test_status.state = BrakeTestState::RUNNING;
+                }
+              }
+              break;
+
+            case BrakeTestState::RUNNING:
+              brake_test_status = mxa_wrapper_.processBrakeTest();
+              break;
+
+            default:
+              break;
+          }
+
+          if (
+            !IsFinished(previous_brake_test_status.state) &&
+            IsFinished(brake_test_status.state))
+          {
+            mxa_wrapper_.moveDisable();
+            cancel_requested_ = true;
+            mxa_wrapper_.drivesOff();
+          }
+
+          auto expected_brake_test_status = previous_brake_test_status;
+          brake_test_status_.compare_exchange_strong(
+            expected_brake_test_status, brake_test_status);
+
           // Before writing the output buffer, send status update
           if (status_update_handler_ != nullptr)
           {
@@ -348,6 +437,8 @@ void Client::StartKeepAliveThread()
             status_update.motion_possible_ = mxa_wrapper_.motionPossible();
             status_update.operation_mode_ = static_cast<OperationMode>(mxa_wrapper_.getOpMode());
             status_update.robot_stopped_ = mxa_wrapper_.robotStopped();
+            status_update.brake_test_requested_ = mxa_wrapper_.brakeTestRequested();
+            status_update.brake_test_warning_ = mxa_wrapper_.brakeTestWarning();
             if (status_update != prev_status_update)
             {
               status_update_handler_->OnStatusUpdateReceived(status_update);
