@@ -233,6 +233,64 @@ std::optional<int> Client::CheckRosRuntimeVersion(mxAWrapper::VersionResult & ve
   return std::nullopt;
 }
 
+void Client::UpdateBrakeTestStatus(
+  BrakeTestStatus previous_status, const std::optional<BLOCKRESULT> & startup_result)
+{
+  auto status = previous_status;
+
+  if (
+    (status.state == BrakeTestState::REQUESTED || status.state == BrakeTestState::PREPARING) &&
+    startup_result && startup_result->block_state == BLOCKSTATE::ERROR)
+  {
+    status = {BrakeTestState::ERROR, startup_result->error_code};
+  }
+  else
+  {
+    switch (status.state)
+    {
+      case BrakeTestState::REQUESTED:
+        status.state = BrakeTestState::PREPARING;
+        break;
+
+      case BrakeTestState::PREPARING:
+        if (start_cmd_dispatcher_ || !mxa_wrapper_.isServerActive())
+        {
+          break;
+        }
+
+        {
+          const auto prepare_result = mxa_wrapper_.prepareBrakeTest();
+          if (prepare_result.block_state == BLOCKSTATE::ERROR)
+          {
+            status.state = BrakeTestState::ERROR;
+            status.error_code = prepare_result.error_code;
+          }
+          else if (prepare_result.block_state == BLOCKSTATE::DONE)
+          {
+            status.state = BrakeTestState::RUNNING;
+          }
+        }
+        break;
+
+      case BrakeTestState::RUNNING:
+        status = mxa_wrapper_.processBrakeTest();
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  if (!IsFinished(previous_status.state) && IsFinished(status.state))
+  {
+    mxa_wrapper_.moveDisable();
+    cancel_requested_ = true;
+    mxa_wrapper_.drivesOff();
+  }
+
+  brake_test_status_.compare_exchange_strong(previous_status, status);
+}
+
 void Client::StartKeepAliveThread()
 {
   keep_alive_thread_ = std::thread(
@@ -336,10 +394,12 @@ void Client::StartKeepAliveThread()
           // ----------------------------------------------------------------------------
           // AutoStart - sets existing signals of AutomaticExternal in the correct
           // sequence - used to activate AutExt block easier...
+          const auto previous_brake_test_status = brake_test_status_.load();
+          std::optional<BLOCKRESULT> startup_result;
           if (start_cmd_dispatcher_)
           {
-            auto result = mxa_wrapper_.startMxAServer();
-            if (result.block_state == BLOCKSTATE::DONE)
+            startup_result = mxa_wrapper_.startMxAServer();
+            if (startup_result->block_state == BLOCKSTATE::DONE)
             {
               start_cmd_dispatcher_ = false;
             }
@@ -372,52 +432,7 @@ void Client::StartKeepAliveThread()
             }
           }
 
-          const auto previous_brake_test_status = brake_test_status_.load();
-          auto brake_test_status = previous_brake_test_status;
-
-          switch (brake_test_status.state)
-          {
-            case BrakeTestState::REQUESTED:
-              brake_test_status.state = BrakeTestState::PREPARING;
-              break;
-
-            case BrakeTestState::PREPARING:
-              if (!mxa_wrapper_.isServerActive())
-              {
-                break;
-              }
-
-              {
-                const auto prepare_result = mxa_wrapper_.prepareBrakeTest();
-                if (prepare_result.block_state == BLOCKSTATE::ERROR)
-                {
-                  brake_test_status.state = BrakeTestState::ERROR;
-                  brake_test_status.error_code = prepare_result.error_code;
-                }
-                else if (prepare_result.block_state == BLOCKSTATE::DONE)
-                {
-                  brake_test_status.state = BrakeTestState::RUNNING;
-                }
-              }
-              break;
-
-            case BrakeTestState::RUNNING:
-              brake_test_status = mxa_wrapper_.processBrakeTest();
-              break;
-
-            default:
-              break;
-          }
-
-          if (!IsFinished(previous_brake_test_status.state) && IsFinished(brake_test_status.state))
-          {
-            mxa_wrapper_.moveDisable();
-            cancel_requested_ = true;
-            mxa_wrapper_.drivesOff();
-          }
-
-          auto expected_brake_test_status = previous_brake_test_status;
-          brake_test_status_.compare_exchange_strong(expected_brake_test_status, brake_test_status);
+          UpdateBrakeTestStatus(previous_brake_test_status, startup_result);
 
           // Before writing the output buffer, send status update
           if (status_update_handler_ != nullptr)

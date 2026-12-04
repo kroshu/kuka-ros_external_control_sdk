@@ -69,8 +69,11 @@ public:
 
   Status RegisterStatusUpdateHandler(std::unique_ptr<IStatusUpdateHandler> && handler);
 
+  // Dispatcher startup failures end the attempt with ERROR and its error code.
+  // Dispatcher startup continues to retry independently of the brake-test status.
   Status RequestBrakeTest();
 
+  // Clear a finished brake-test status, including a startup error.
   void ResetBrakeTestStatus();
 
   BrakeTestStatus GetBrakeTestStatus() const;
@@ -80,6 +83,9 @@ private:
   void StartKeepAliveThread();
 
   std::optional<int> CheckRosRuntimeVersion(mxAWrapper::VersionResult & version_result);
+
+  void UpdateBrakeTestStatus(
+    BrakeTestStatus previous_status, const std::optional<BLOCKRESULT> & startup_result);
 
   // UDP communication
   std::unique_ptr<os::core::udp::communication::Publisher> udp_publisher_;
