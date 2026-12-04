@@ -1452,9 +1452,6 @@ public:
    {
    }
 
-   // Not part of official library
-   PLCIEC::DINT State() const { return M_STATE; }
-
 public:
    void OnCycle()
    {
