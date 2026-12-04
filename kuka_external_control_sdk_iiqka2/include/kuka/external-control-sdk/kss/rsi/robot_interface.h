@@ -78,10 +78,7 @@ public:
   {
     return {ReturnCode::UNSUPPORTED, error_text};
   }
-  virtual Status RequestBrakeTest()
-  {
-    return {ReturnCode::UNSUPPORTED, error_text};
-  }
+  virtual Status RequestBrakeTest() { return {ReturnCode::UNSUPPORTED, error_text}; }
   virtual void ResetBrakeTestStatus() {}
   virtual BrakeTestStatus GetBrakeTestStatus() const { return {}; }
 

@@ -166,10 +166,7 @@ Status Client::RequestBrakeTest()
   return {ReturnCode::OK, "Brake test requested"};
 }
 
-BrakeTestStatus Client::GetBrakeTestStatus() const
-{
-  return brake_test_status_.load();
-}
+BrakeTestStatus Client::GetBrakeTestStatus() const { return brake_test_status_.load(); }
 
 void Client::ResetBrakeTestStatus()
 {
@@ -412,9 +409,7 @@ void Client::StartKeepAliveThread()
               break;
           }
 
-          if (
-            !IsFinished(previous_brake_test_status.state) &&
-            IsFinished(brake_test_status.state))
+          if (!IsFinished(previous_brake_test_status.state) && IsFinished(brake_test_status.state))
           {
             mxa_wrapper_.moveDisable();
             cancel_requested_ = true;
@@ -422,8 +417,7 @@ void Client::StartKeepAliveThread()
           }
 
           auto expected_brake_test_status = previous_brake_test_status;
-          brake_test_status_.compare_exchange_strong(
-            expected_brake_test_status, brake_test_status);
+          brake_test_status_.compare_exchange_strong(expected_brake_test_status, brake_test_status);
 
           // Before writing the output buffer, send status update
           if (status_update_handler_ != nullptr)

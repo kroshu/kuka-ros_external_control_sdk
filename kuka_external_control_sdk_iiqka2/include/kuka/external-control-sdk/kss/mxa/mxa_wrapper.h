@@ -321,10 +321,9 @@ public:
     }
     else if (mxa_brake_test_.DONE)
     {
-      status.state =
-        mxa_brake_test_.RESULT == 2
-          ? BrakeTestState::SUCCEEDED
-          : mxa_brake_test_.RESULT == 1 ? BrakeTestState::WARNING : BrakeTestState::FAILED;
+      status.state = mxa_brake_test_.RESULT == 2   ? BrakeTestState::SUCCEEDED
+                     : mxa_brake_test_.RESULT == 1 ? BrakeTestState::WARNING
+                                                   : BrakeTestState::FAILED;
     }
     else
     {
