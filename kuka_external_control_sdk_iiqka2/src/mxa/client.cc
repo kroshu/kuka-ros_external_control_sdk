@@ -93,14 +93,22 @@ Status Client::RegisterEventHandler(std::unique_ptr<EventHandler> && event_handl
 
 Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
 {
-  // Start CMD dispatcher on first start
-  start_cmd_dispatcher_ = true;
-  start_rsi_ = true;
+  std::lock_guard<std::mutex> lock(brake_test_mutex_);
+  if (IsPending(brake_test_status_.load().state))
+  {
+    return {ReturnCode::ERROR, "Cannot start RSI while a brake test is pending or running"};
+  }
+  if (cancel_requested_)
+  {
+    return {ReturnCode::ERROR, "Cannot start RSI while program cancellation is pending"};
+  }
 
   control_mode_ = control_mode;
   cycle_time_ = cycle_time;
   rsi_started_notification_sent_ = false;
   rsi_started_ = true;
+  start_cmd_dispatcher_ = true;
+  start_rsi_ = true;
 
   return event_handler_set_
            ? Status{ReturnCode::OK, "RSI program start requested"}
@@ -147,6 +155,7 @@ void Client::TurnOffDrives() { mxa_wrapper_.drivesOff(); }
 
 Status Client::RequestBrakeTest()
 {
+  std::lock_guard<std::mutex> lock(brake_test_mutex_);
   if (rsi_started_ || start_rsi_)
   {
     return {ReturnCode::ERROR, "Cannot request a brake test while RSI is running"};
@@ -170,6 +179,7 @@ BrakeTestStatus Client::GetBrakeTestStatus() const { return brake_test_status_.l
 
 void Client::ResetBrakeTestStatus()
 {
+  std::lock_guard<std::mutex> lock(brake_test_mutex_);
   auto status = brake_test_status_.load();
   if (IsFinished(status.state))
   {
@@ -236,6 +246,15 @@ std::optional<int> Client::CheckRosRuntimeVersion(mxAWrapper::VersionResult & ve
 void Client::UpdateBrakeTestStatus(
   BrakeTestStatus previous_status, const std::optional<BLOCKRESULT> & startup_result)
 {
+  std::lock_guard<std::mutex> lock(brake_test_mutex_);
+  const auto current_status = brake_test_status_.load();
+  if (
+    current_status.state != previous_status.state ||
+    current_status.error_code != previous_status.error_code)
+  {
+    return;
+  }
+
   auto status = previous_status;
 
   if (

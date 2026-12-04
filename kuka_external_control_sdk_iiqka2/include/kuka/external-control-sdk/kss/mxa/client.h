@@ -47,7 +47,7 @@ public:
   // Initiates MXA connection and starts keep-alive thread
   Status Setup();
 
-  // Starts RSI program
+  // Starts RSI unless a brake test or its cleanup cancellation is pending.
   Status StartRSI(ControlMode control_mode, CycleTime cycle_time);
 
   // Cancels RSI program and calls ResetRSI
@@ -138,6 +138,7 @@ private:
 
   std::unique_ptr<IStatusUpdateHandler> status_update_handler_;
 
+  std::mutex brake_test_mutex_;
   std::atomic<BrakeTestStatus> brake_test_status_{};
 
   CycleTime cycle_time_ = CycleTime::UNSPECIFIED;

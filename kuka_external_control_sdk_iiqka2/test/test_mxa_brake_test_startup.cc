@@ -18,8 +18,10 @@
 #include "kuka/external-control-sdk/kss/mxa/client.h"
 #undef private
 
+using kuka::external::control::ControlMode;
 using kuka::external::control::ReturnCode;
 using kuka::external::control::kss::BrakeTestState;
+using kuka::external::control::kss::CycleTime;
 using kuka::external::control::kss::mxa::BLOCKRESULT;
 using kuka::external::control::kss::mxa::BLOCKSTATE;
 using kuka::external::control::kss::mxa::Client;
@@ -93,4 +95,50 @@ TEST(MxaBrakeTestStartup, WaitsForActiveServerAfterStartupCompletes)
   client.UpdateBrakeTestStatus(client.GetBrakeTestStatus(), BLOCKRESULT(BLOCKSTATE::DONE));
   EXPECT_EQ(client.GetBrakeTestStatus().state, BrakeTestState::PREPARING);
   EXPECT_EQ(client.mxa_wrapper_.mxa_write_sys_var_.INDEX, 0);
+}
+
+TEST(MxaBrakeTestStartup, RsiStartWaitsForCleanupEvenAfterStatusReset)
+{
+  Client client("127.0.0.1", 1);
+  ASSERT_EQ(client.RequestBrakeTest().return_code, ReturnCode::OK);
+  EXPECT_EQ(
+    client.StartRSI(ControlMode::UNSPECIFIED, CycleTime::UNSPECIFIED).return_code,
+    ReturnCode::ERROR);
+
+  client.UpdateBrakeTestStatus(client.GetBrakeTestStatus(), BLOCKRESULT(527));
+  ASSERT_EQ(client.GetBrakeTestStatus().state, BrakeTestState::ERROR);
+  EXPECT_EQ(
+    client.StartRSI(ControlMode::UNSPECIFIED, CycleTime::UNSPECIFIED).return_code,
+    ReturnCode::ERROR);
+  client.ResetBrakeTestStatus();
+  EXPECT_EQ(
+    client.StartRSI(ControlMode::UNSPECIFIED, CycleTime::UNSPECIFIED).return_code,
+    ReturnCode::ERROR);
+  EXPECT_FALSE(client.start_rsi_);
+  EXPECT_FALSE(client.rsi_started_);
+
+  client.SetToCancelled();
+  EXPECT_EQ(
+    client.StartRSI(ControlMode::UNSPECIFIED, CycleTime::UNSPECIFIED).return_code,
+    ReturnCode::WARN);
+  EXPECT_TRUE(client.start_rsi_);
+  client.ResetRSI();
+}
+
+TEST(MxaBrakeTestStartup, StaleBrakeTestResultCannotCancelNewRsiStart)
+{
+  Client client("127.0.0.1", 1);
+  ASSERT_EQ(client.RequestBrakeTest().return_code, ReturnCode::OK);
+  const auto pending_status = client.GetBrakeTestStatus();
+  client.UpdateBrakeTestStatus(pending_status, BLOCKRESULT(527));
+  client.SetToCancelled();
+  client.ResetBrakeTestStatus();
+  ASSERT_EQ(
+    client.StartRSI(ControlMode::UNSPECIFIED, CycleTime::UNSPECIFIED).return_code,
+    ReturnCode::WARN);
+
+  client.UpdateBrakeTestStatus(pending_status, BLOCKRESULT(527));
+  EXPECT_FALSE(client.cancel_requested_);
+  EXPECT_TRUE(client.start_rsi_);
+  client.ResetRSI();
 }
