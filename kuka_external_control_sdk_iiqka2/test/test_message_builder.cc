@@ -594,18 +594,22 @@ TEST_F(KSSControlSignal, TestJointValueGettersPreserveOrderAndStopAtDof)
 
   control_signal.AddJointPositionValues(
     commands.cbegin(), commands.cend(),
-    [radians_per_degree, &position_calls](const Command & command) {
+    [radians_per_degree, &position_calls](const Command & command)
+    {
       ++position_calls;
       return command.value * radians_per_degree;
     });
   control_signal.AddVelocityValues(
     commands.cbegin(), commands.cend(),
-    [radians_per_degree, &velocity_calls](const Command & command) {
+    [radians_per_degree, &velocity_calls](const Command & command)
+    {
       ++velocity_calls;
       return -command.value * radians_per_degree;
     });
   control_signal.AddTorqueValues(
-    commands.cbegin(), commands.cend(), [&torque_calls](const Command & command) {
+    commands.cbegin(), commands.cend(),
+    [&torque_calls](const Command & command)
+    {
       ++torque_calls;
       return command.value;
     });
@@ -928,7 +932,9 @@ TEST_F(KSSControlSignal, TestGpioValueGetterExtractsCommandValue)
   std::size_t calls = 0;
 
   EXPECT_TRUE(control_signal.AddGPIOValues(
-    commands.cbegin(), commands.cend(), [&calls](const Command & command) {
+    commands.cbegin(), commands.cend(),
+    [&calls](const Command & command)
+    {
       ++calls;
       return command.value;
     }));
