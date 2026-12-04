@@ -40,7 +40,8 @@ Status Robot::StartControlling(kuka::external::control::ControlMode control_mode
   const auto brake_test_state = client_.GetBrakeTestStatus().state;
   if (
     brake_test_state == BrakeTestState::REQUESTED ||
-    brake_test_state == BrakeTestState::PREPARING || brake_test_state == BrakeTestState::RUNNING)
+    brake_test_state == BrakeTestState::PREPARING ||
+    brake_test_state == BrakeTestState::RUNNING)
   {
     return {ReturnCode::ERROR, "Cannot start RSI while a brake test is pending or running"};
   }

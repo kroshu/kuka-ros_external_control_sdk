@@ -166,8 +166,9 @@ Status Client::CancelRSI()
   RequestRsiCancel();
 
   std::unique_lock<std::mutex> cancel_lock(state_mutex_);
-  if (!cancel_finished_cv_.wait_for(
-        cancel_lock, kCancelTimeout, [this] { return cancel_state_ == CancelState::COMPLETE; }))
+  if (
+    !cancel_finished_cv_.wait_for(
+      cancel_lock, kCancelTimeout, [this] { return cancel_state_ == CancelState::COMPLETE; }))
   {
     return {ReturnCode::TIMEOUT, "RSI program cancel timed out"};
   }
@@ -271,7 +272,10 @@ Status Client::RequestBrakeTest()
   return {ReturnCode::OK, "Brake test requested"};
 }
 
-BrakeTestStatus Client::GetBrakeTestStatus() const { return brake_test_status_.load(); }
+BrakeTestStatus Client::GetBrakeTestStatus() const
+{
+  return brake_test_status_.load();
+}
 
 void Client::ResetBrakeTestStatus()
 {
@@ -390,7 +394,8 @@ bool Client::ReceiveTelegram(int tick, bool connected)
     os::core::udp::communication::Subscriber::ErrorCode::kSuccess)
   {
     std::memcpy(
-      read_buffer_, udp_subscriber_->GetMessage().first, udp_subscriber_->GetMessage().second);
+      read_buffer_, udp_subscriber_->GetMessage().first,
+      udp_subscriber_->GetMessage().second);
 
     if (status_update_handler_ != nullptr)
     {
@@ -411,7 +416,9 @@ bool Client::ReceiveTelegram(int tick, bool connected)
 void Client::ProcessMxaCycle(mxAWrapper::VersionResult & version_result)
 {
   int error_code = mxa_wrapper_.mxACycle();
-  if (mxa_wrapper_.isInitialized() && event_handler_extension_ && !connected_notification_sent_)
+  if (
+    mxa_wrapper_.isInitialized() && event_handler_extension_ &&
+    !connected_notification_sent_)
   {
     event_handler_extension_->OnConnected(
       InitializationData(mxa_wrapper_.getNumAxes(), mxa_wrapper_.getNumExtAxes()));
