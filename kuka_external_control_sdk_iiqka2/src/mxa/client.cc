@@ -45,17 +45,12 @@ Client::Client(const std::string & controller_ip, int client_port)
 Client::~Client()
 {
   // Request the cancel and wait, bounded, since the link may never come up
-  bool rsi_started;
-  {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    rsi_started = rsi_state_ != RsiState::IDLE;
-  }
-  if (rsi_started)
+  if (rsi_started_)
   {
     RequestRsiCancel();
-    std::unique_lock<std::mutex> cancel_lock(state_mutex_);
+    std::unique_lock<std::mutex> cancel_lock(cancel_finished_mutex_);
     cancel_finished_cv_.wait_for(
-      cancel_lock, kCancelTimeout, [this] { return cancel_state_ == CancelState::COMPLETE; });
+      cancel_lock, kCancelTimeout, [this] { return cancelled_.load(); });
   }
 
   // Joined regardless of the cancel outcome; the receive timeout bounds the join
@@ -137,24 +132,22 @@ Status Client::RegisterEventHandler(std::unique_ptr<EventHandler> && event_handl
 
 Status Client::StartRSI(ControlMode control_mode, CycleTime cycle_time)
 {
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  if (cancel_state_ == CancelState::HOLDING || cancel_state_ == CancelState::CANCELLING)
+  if (cancel_requested_)
   {
     return {ReturnCode::ERROR, "RSI program cancel still in progress"};
   }
 
   control_mode_ = control_mode;
   cycle_time_ = cycle_time;
+  rsi_started_notification_sent_ = false;
   stop_message_cycles_ = 0;
   stop_message_reset_used_ = false;
-  cancel_state_ = CancelState::IDLE;
-  rsi_state_ = RsiState::STARTING;
+  cancelled_ = false;
+  rsi_started_ = true;
 
   // Start CMD dispatcher on first start
-  if (dispatcher_state_ == DispatcherState::IDLE)
-  {
-    dispatcher_state_ = DispatcherState::REQUESTED;
-  }
+  start_cmd_dispatcher_ = true;
+  start_rsi_ = true;
 
   return event_handler_set_
            ? Status{ReturnCode::OK, "RSI program start requested"}
@@ -165,10 +158,9 @@ Status Client::CancelRSI()
 {
   RequestRsiCancel();
 
-  std::unique_lock<std::mutex> cancel_lock(state_mutex_);
+  std::unique_lock<std::mutex> cancel_lock(cancel_finished_mutex_);
   if (
-    !cancel_finished_cv_.wait_for(
-      cancel_lock, kCancelTimeout, [this] { return cancel_state_ == CancelState::COMPLETE; }))
+    !cancel_finished_cv_.wait_for(cancel_lock, kCancelTimeout, [this] { return cancelled_.load(); }))
   {
     return {ReturnCode::TIMEOUT, "RSI program cancel timed out"};
   }
@@ -177,66 +169,62 @@ Status Client::CancelRSI()
 
 Status Client::RequestRsiCancel()
 {
-  std::lock_guard<std::mutex> cancel_lock(state_mutex_);
-  if (cancel_state_ == CancelState::HOLDING || cancel_state_ == CancelState::CANCELLING)
+  std::lock_guard<std::mutex> cancel_lock(cancel_finished_mutex_);
+  if (cancel_requested_)
   {
     return {ReturnCode::OK, "RSI program cancel already requested"};
   }
   // No new start edge from now on, the keep-alive thread does the rest
-  if (rsi_state_ != RsiState::IDLE)
-  {
-    rsi_state_ = RsiState::STOPPING;
-  }
+  start_rsi_ = false;
+  cancelled_ = false;
   rsi_cancel_hold_cycles_ = kRsiCancelHoldCycles;
-  cancel_state_ = CancelState::HOLDING;
+  cancel_requested_ = true;
   return {ReturnCode::OK, "RSI program cancel requested"};
 }
 
-bool Client::IsRsiCancelled() const
-{
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  return cancel_state_ == CancelState::COMPLETE;
-}
+bool Client::IsRsiCancelled() const { return cancelled_; }
 
 void Client::HandleRsiCancel()
 {
-  std::unique_lock<std::mutex> lock(state_mutex_);
-  if (cancel_state_ != CancelState::HOLDING && cancel_state_ != CancelState::CANCELLING)
+  if (!cancel_requested_)
   {
     return;
   }
 
   // Cancel only works once the program is stopped, by MOVE_ENABLE = false
   // after the RSI program has ended
-  if (cancel_state_ == CancelState::HOLDING && rsi_cancel_hold_cycles_ > 0)
+  if (rsi_cancel_hold_cycles_ > 0)
   {
     rsi_cancel_hold_cycles_--;
     return;
   }
-  cancel_state_ = CancelState::CANCELLING;
   mxa_wrapper_.moveDisable();
 
   if (mxa_wrapper_.cancelProgram().block_state == BLOCKSTATE::DONE)
   {
     // Reset before reporting, so a start may follow at once
     mxa_wrapper_.stopAutoStart();
-    ResetRsiState();
-    cancel_state_ = CancelState::COMPLETE;
-    lock.unlock();
-    cancel_finished_cv_.notify_one();
+    ResetRSI();
+    SetToCancelled();
   }
+}
+
+void Client::SetToCancelled()
+{
+  {
+    std::lock_guard<std::mutex> cancel_lock(cancel_finished_mutex_);
+    cancelled_ = true;
+    cancel_requested_ = false;
+  }
+  cancel_finished_cv_.notify_one();
 }
 
 void Client::ResetRSI()
 {
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  ResetRsiState();
-}
-
-void Client::ResetRsiState()
-{
-  rsi_state_ = RsiState::IDLE;
-  dispatcher_state_ = DispatcherState::IDLE;
+  rsi_started_ = false;
+  start_cmd_dispatcher_ = false;
+  start_rsi_ = false;
+  pre_start_phase_ = PreStartPhase::NONE;
 }
 
 void Client::TurnOnDrives() { mxa_wrapper_.drivesOn(); }
@@ -245,12 +233,11 @@ void Client::TurnOffDrives() { mxa_wrapper_.drivesOff(); }
 
 Status Client::RequestBrakeTest()
 {
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  if (cancel_state_ == CancelState::HOLDING || cancel_state_ == CancelState::CANCELLING)
+  if (cancel_requested_)
   {
     return {ReturnCode::ERROR, "Cannot request a brake test while cancellation is pending"};
   }
-  if (rsi_state_ != RsiState::IDLE)
+  if (rsi_started_ || start_rsi_)
   {
     return {ReturnCode::ERROR, "Cannot request a brake test while RSI is running"};
   }
@@ -265,10 +252,7 @@ Status Client::RequestBrakeTest()
   }
 
   brake_test_status_.store({BrakeTestState::REQUESTED, 0});
-  if (dispatcher_state_ == DispatcherState::IDLE)
-  {
-    dispatcher_state_ = DispatcherState::REQUESTED;
-  }
+  start_cmd_dispatcher_ = true;
   return {ReturnCode::OK, "Brake test requested"};
 }
 
@@ -349,18 +333,101 @@ void Client::StartKeepAliveThread()
     {
       int tick = 1;
       bool connected = false;
+      std::string error_msg;
+      StatusUpdate status_update{};
       StatusUpdate prev_status_update{};
+      status_update.Reset();
       prev_status_update.Reset();
       bool status_dispatched = false;
       mxAWrapper::VersionResult version_result;
 
       while (!stop_requested_)
       {
-        connected = ReceiveTelegram(tick, connected);
+        if (
+          udp_subscriber_->WaitForAndReceive(kUDPTimeoutMs) ==
+          os::core::udp::communication::Subscriber::ErrorCode::kSuccess)
+        {
+          std::memcpy(
+            read_buffer_, udp_subscriber_->GetMessage().first,
+            udp_subscriber_->GetMessage().second);
+
+          connected = true;
+          if (status_update_handler_ != nullptr)
+          {
+            status_update_handler_->OnTelegramReceived();
+          }
+        }
+        else if (tick > kInitTimeoutTicks && connected)
+        {
+          // Mark MXA UDP timeout as an error except in the first ticks, since
+          // that always occurs
+          connected = false;
+          // A cancel in flight is lost with the link, and RSI stops with a $CORRECTION stop
+          reset_before_start_ = true;
+          event_handler_->OnError("Keep-alive thread: UDP subscriber receive timed out");
+        }
         if (connected)
         {
+          // ----------------------------------------------------------------------------
+          // Read
           mxa_wrapper_.getmxAOutput(read_buffer_);
-          ProcessMxaCycle(version_result);
+
+          // Initialize & handle errors
+          int error_code = mxa_wrapper_.mxACycle();
+          if (
+            mxa_wrapper_.isInitialized() && event_handler_extension_ &&
+            !connected_notification_sent_)
+          {
+            event_handler_extension_->OnConnected(
+              InitializationData(mxa_wrapper_.getNumAxes(), mxa_wrapper_.getNumExtAxes()));
+            connected_notification_sent_ = true;
+          }
+          else if (!mxa_wrapper_.isInitialized())
+          {
+            connected_notification_sent_ = false;
+          }
+
+          // Read ROS runtime version from KRC, once after initialization
+          if (const auto version_error_code = CheckRosRuntimeVersion(version_result);
+              version_error_code.has_value())
+          {
+            error_code = *version_error_code;
+          }
+
+          switch (error_code)
+          {
+            case 0:
+              break;
+            // do not trigger error for a previous UDP timeout
+            case 83:
+              error_code = 0;
+              break;
+            case 801:
+              error_msg = "STOPMESS active";
+              break;
+            case 523:
+              error_msg = "Robot not in Ext operation mode";
+              break;
+            case 525:
+              error_msg = "ESTOP is active";
+              break;
+            case -1:
+              error_msg = "ROS runtime major version mismatch between client: " +
+                          std::to_string(kRosRuntimeVersionMajor) +
+                          " and KRC: " + std::to_string(version_result.version.major);
+              break;
+            default:
+              error_msg = "Keep-alive thread error occurred with ID: " + std::to_string(error_code);
+              break;
+          }
+
+          // Only trigger errors if server has started
+          if (error_code != 0 && active_error_code_ != error_code)
+          {
+            event_handler_->OnError(error_msg);
+          }
+
+          active_error_code_ = error_code;
 
           // Reset initial error messages
           if (tick <= kInitTimeoutTicks + 1)
@@ -368,11 +435,92 @@ void Client::StartKeepAliveThread()
             mxa_wrapper_.resetErrors();
           }
 
+          // ----------------------------------------------------------------------------
           HandleRsiStart();
           HandleRsiCancel();
-          HandleBrakeTest();
-          DispatchStatusUpdate(prev_status_update, status_dispatched);
+          // ----------------------------------------------------------------------------
 
+          const auto previous_brake_test_status = brake_test_status_.load();
+          auto brake_test_status = previous_brake_test_status;
+
+          switch (brake_test_status.state)
+          {
+            case BrakeTestState::REQUESTED:
+              brake_test_status.state = BrakeTestState::PREPARING;
+              break;
+
+            case BrakeTestState::PREPARING:
+              if (!mxa_wrapper_.isServerActive())
+              {
+                break;
+              }
+
+              {
+                const auto prepare_result = mxa_wrapper_.prepareBrakeTest();
+                if (prepare_result.block_state == BLOCKSTATE::ERROR)
+                {
+                  brake_test_status.state = BrakeTestState::ERROR;
+                  brake_test_status.error_code = prepare_result.error_code;
+                }
+                else if (prepare_result.block_state == BLOCKSTATE::DONE)
+                {
+                  brake_test_status.state = BrakeTestState::RUNNING;
+                }
+              }
+              break;
+
+            case BrakeTestState::RUNNING:
+              brake_test_status = mxa_wrapper_.processBrakeTest();
+              break;
+
+            default:
+              break;
+          }
+
+          if (
+            !IsFinished(previous_brake_test_status.state) &&
+            IsFinished(brake_test_status.state))
+          {
+            mxa_wrapper_.moveDisable();
+            {
+              std::lock_guard<std::mutex> cancel_lock(cancel_finished_mutex_);
+              cancelled_ = false;
+              rsi_cancel_hold_cycles_ = 0;
+              cancel_requested_ = true;
+            }
+            mxa_wrapper_.drivesOff();
+          }
+
+          auto expected_brake_test_status = previous_brake_test_status;
+          brake_test_status_.compare_exchange_strong(
+            expected_brake_test_status, brake_test_status);
+
+          // Before writing the output buffer, send status update
+          if (status_update_handler_ != nullptr)
+          {
+            status_update.control_mode_ = control_mode_;
+            status_update.cycle_time_ = cycle_time_;
+            status_update.drives_powered_ = mxa_wrapper_.drivesPowered();
+            status_update.emergency_stop_ = mxa_wrapper_.emergencyStop();
+            status_update.guard_stop_ = mxa_wrapper_.guardStop();
+            status_update.in_motion_ = mxa_wrapper_.inMotion();
+            status_update.motion_possible_ = mxa_wrapper_.motionPossible();
+            status_update.operation_mode_ = static_cast<OperationMode>(mxa_wrapper_.getOpMode());
+            status_update.robot_stopped_ = mxa_wrapper_.robotStopped();
+            status_update.brake_test_requested_ = mxa_wrapper_.brakeTestRequested();
+            status_update.brake_test_warning_ = mxa_wrapper_.brakeTestWarning();
+            status_update.stop_message_active_ = mxa_wrapper_.stopMessageActive();
+            status_update.move_enable_sent_ = mxa_wrapper_.moveEnableSent();
+            if (!status_dispatched || status_update != prev_status_update)
+            {
+              status_update_handler_->OnStatusUpdateReceived(status_update);
+              prev_status_update = status_update;
+              status_dispatched = true;
+            }
+          }
+
+          // ----------------------------------------------------------------------------
+          // Write
           mxa_wrapper_.setmxAInput(write_buffer_);
         }
         // Send command
@@ -387,187 +535,17 @@ void Client::StartKeepAliveThread()
     });
 }
 
-bool Client::ReceiveTelegram(int tick, bool connected)
-{
-  if (
-    udp_subscriber_->WaitForAndReceive(kUDPTimeoutMs) ==
-    os::core::udp::communication::Subscriber::ErrorCode::kSuccess)
-  {
-    std::memcpy(
-      read_buffer_, udp_subscriber_->GetMessage().first,
-      udp_subscriber_->GetMessage().second);
-
-    if (status_update_handler_ != nullptr)
-    {
-      status_update_handler_->OnTelegramReceived();
-    }
-    return true;
-  }
-  if (tick > kInitTimeoutTicks && connected)
-  {
-    // Ignore timeouts during the first ticks, when they are expected.
-    reset_before_start_ = true;
-    event_handler_->OnError("Keep-alive thread: UDP subscriber receive timed out");
-    return false;
-  }
-  return connected;
-}
-
-void Client::ProcessMxaCycle(mxAWrapper::VersionResult & version_result)
-{
-  int error_code = mxa_wrapper_.mxACycle();
-  if (
-    mxa_wrapper_.isInitialized() && event_handler_extension_ &&
-    !connected_notification_sent_)
-  {
-    event_handler_extension_->OnConnected(
-      InitializationData(mxa_wrapper_.getNumAxes(), mxa_wrapper_.getNumExtAxes()));
-    connected_notification_sent_ = true;
-  }
-  else if (!mxa_wrapper_.isInitialized())
-  {
-    connected_notification_sent_ = false;
-  }
-
-  if (const auto version_error_code = CheckRosRuntimeVersion(version_result);
-      version_error_code.has_value())
-  {
-    error_code = *version_error_code;
-  }
-  ReportMxaError(error_code, version_result.version.major);
-}
-
-void Client::ReportMxaError(int error_code, int runtime_major_version)
-{
-  std::string error_msg;
-  switch (error_code)
-  {
-    case 0:
-      break;
-    // Do not trigger an error for a previous UDP timeout.
-    case 83:
-      error_code = 0;
-      break;
-    case 801:
-      error_msg = "STOPMESS active";
-      break;
-    case 523:
-      error_msg = "Robot not in Ext operation mode";
-      break;
-    case 525:
-      error_msg = "ESTOP is active";
-      break;
-    case -1:
-      error_msg = "ROS runtime major version mismatch between client: " +
-                  std::to_string(kRosRuntimeVersionMajor) +
-                  " and KRC: " + std::to_string(runtime_major_version);
-      break;
-    default:
-      error_msg = "Keep-alive thread error occurred with ID: " + std::to_string(error_code);
-      break;
-  }
-
-  if (error_code != 0 && active_error_code_ != error_code)
-  {
-    event_handler_->OnError(error_msg);
-  }
-  active_error_code_ = error_code;
-}
-
-void Client::HandleBrakeTest()
-{
-  const auto previous_brake_test_status = brake_test_status_.load();
-  auto brake_test_status = previous_brake_test_status;
-
-  switch (brake_test_status.state)
-  {
-    case BrakeTestState::REQUESTED:
-      brake_test_status.state = BrakeTestState::PREPARING;
-      break;
-    case BrakeTestState::PREPARING:
-      if (!mxa_wrapper_.isServerActive())
-      {
-        break;
-      }
-      {
-        const auto prepare_result = mxa_wrapper_.prepareBrakeTest();
-        if (prepare_result.block_state == BLOCKSTATE::ERROR)
-        {
-          brake_test_status.state = BrakeTestState::ERROR;
-          brake_test_status.error_code = prepare_result.error_code;
-        }
-        else if (prepare_result.block_state == BLOCKSTATE::DONE)
-        {
-          brake_test_status.state = BrakeTestState::RUNNING;
-        }
-      }
-      break;
-    case BrakeTestState::RUNNING:
-      brake_test_status = mxa_wrapper_.processBrakeTest();
-      break;
-    default:
-      break;
-  }
-
-  if (!IsFinished(previous_brake_test_status.state) && IsFinished(brake_test_status.state))
-  {
-    mxa_wrapper_.moveDisable();
-    {
-      std::lock_guard<std::mutex> cancel_lock(state_mutex_);
-      rsi_cancel_hold_cycles_ = 0;
-      cancel_state_ = CancelState::CANCELLING;
-    }
-    mxa_wrapper_.drivesOff();
-  }
-
-  auto expected_brake_test_status = previous_brake_test_status;
-  brake_test_status_.compare_exchange_strong(expected_brake_test_status, brake_test_status);
-}
-
-void Client::DispatchStatusUpdate(StatusUpdate & previous_status, bool & status_dispatched)
-{
-  if (status_update_handler_ == nullptr)
-  {
-    return;
-  }
-
-  StatusUpdate status_update{};
-  {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    status_update.control_mode_ = control_mode_;
-    status_update.cycle_time_ = cycle_time_;
-  }
-  status_update.drives_powered_ = mxa_wrapper_.drivesPowered();
-  status_update.emergency_stop_ = mxa_wrapper_.emergencyStop();
-  status_update.guard_stop_ = mxa_wrapper_.guardStop();
-  status_update.in_motion_ = mxa_wrapper_.inMotion();
-  status_update.motion_possible_ = mxa_wrapper_.motionPossible();
-  status_update.operation_mode_ = static_cast<OperationMode>(mxa_wrapper_.getOpMode());
-  status_update.robot_stopped_ = mxa_wrapper_.robotStopped();
-  status_update.brake_test_requested_ = mxa_wrapper_.brakeTestRequested();
-  status_update.brake_test_warning_ = mxa_wrapper_.brakeTestWarning();
-  status_update.stop_message_active_ = mxa_wrapper_.stopMessageActive();
-  status_update.move_enable_sent_ = mxa_wrapper_.moveEnableSent();
-  if (!status_dispatched || status_update != previous_status)
-  {
-    status_update_handler_->OnStatusUpdateReceived(status_update);
-    previous_status = status_update;
-    status_dispatched = true;
-  }
-}
-
 void Client::HandleRsiStart()
 {
-  std::unique_lock<std::mutex> lock(state_mutex_);
   // The cancel owns MOVE_ENABLE and the dispatcher until it is done
-  if (cancel_state_ == CancelState::HOLDING || cancel_state_ == CancelState::CANCELLING)
+  if (cancel_requested_)
   {
     return;
   }
 
   // AutoStart - sets existing signals of AutomaticExternal in the correct
   // sequence - used to activate AutExt block easier...
-  if (dispatcher_state_ != DispatcherState::IDLE)
+  if (start_cmd_dispatcher_)
   {
     if (!ResetProgramBeforeStart())
     {
@@ -584,49 +562,39 @@ void Client::HandleRsiStart()
       {
         stop_message_reset_used_ = true;
         reset_before_start_ = true;
-        dispatcher_state_ = DispatcherState::REQUESTED;
       }
       return;
     }
-    dispatcher_state_ = DispatcherState::IDLE;
+    start_cmd_dispatcher_ = false;
     // New rising edge for the start command, the flag may be left set by a cancel
     mxa_wrapper_.resetRSI();
   }
 
   // Call program starting RSI, once the dispatcher is up
-  if (
-    !mxa_wrapper_.isServerActive() ||
-    (rsi_state_ != RsiState::STARTING && rsi_state_ != RsiState::SAMPLING))
+  if (!mxa_wrapper_.isServerActive() || !start_rsi_)
   {
     return;
   }
 
   auto process_rsi_res =
     mxa_wrapper_.processRSI(static_cast<int>(control_mode_), static_cast<int>(cycle_time_));
-  if (process_rsi_res.block_state == BLOCKSTATE::ACTIVE && rsi_state_ == RsiState::STARTING)
+  if (process_rsi_res.block_state == BLOCKSTATE::ACTIVE && !rsi_started_notification_sent_)
   {
-    rsi_state_ = RsiState::SAMPLING;
-    lock.unlock();
+    rsi_started_notification_sent_ = true;
     event_handler_->OnSampling();
-    return;
   }
   if (process_rsi_res.block_state == BLOCKSTATE::DONE)
   {
-    rsi_state_ = RsiState::COMPLETE;
+    start_rsi_ = false;
   }
 }
 
 bool Client::ResetProgramBeforeStart()
 {
-  if (dispatcher_state_ == DispatcherState::STARTING && reset_before_start_)
-  {
-    dispatcher_state_ = DispatcherState::REQUESTED;
-  }
-  if (dispatcher_state_ == DispatcherState::REQUESTED)
+  if (pre_start_phase_ == PreStartPhase::NONE)
   {
     if (!reset_before_start_)
     {
-      dispatcher_state_ = DispatcherState::STARTING;
       return true;
     }
     if (!mxa_wrapper_.isInitialized())
@@ -636,10 +604,10 @@ bool Client::ResetProgramBeforeStart()
     reset_before_start_ = false;
     mxa_wrapper_.stopAutoStart();
     pre_start_cycles_ = 0;
-    dispatcher_state_ = DispatcherState::RESETTING_PROGRAM;
+    pre_start_phase_ = PreStartPhase::CANCEL;
   }
 
-  if (dispatcher_state_ == DispatcherState::RESETTING_PROGRAM)
+  if (pre_start_phase_ == PreStartPhase::CANCEL)
   {
     mxa_wrapper_.moveDisable();
     const auto result = mxa_wrapper_.cancelProgram();
@@ -653,20 +621,17 @@ bool Client::ResetProgramBeforeStart()
       mxa_wrapper_.stopCancel();
     }
     pre_start_cycles_ = 0;
-    dispatcher_state_ = DispatcherState::WAITING_FOR_DISPATCHER;
+    pre_start_phase_ = PreStartPhase::WAIT_DISPATCHER_FREE;
     return false;
   }
 
-  if (dispatcher_state_ == DispatcherState::WAITING_FOR_DISPATCHER)
+  // startMxAServer takes a running dispatcher as started, so wait until the cancelled one is gone
+  if (mxa_wrapper_.isServerActive() && ++pre_start_cycles_ < kDispatcherFreeTimeoutCycles)
   {
-    // startMxAServer takes a running dispatcher as started, so wait until the cancelled one is gone
-    if (mxa_wrapper_.isServerActive() && ++pre_start_cycles_ < kDispatcherFreeTimeoutCycles)
-    {
-      return false;
-    }
-    stop_message_cycles_ = 0;
-    dispatcher_state_ = DispatcherState::STARTING;
+    return false;
   }
+  stop_message_cycles_ = 0;
+  pre_start_phase_ = PreStartPhase::NONE;
   return true;
 }
 
